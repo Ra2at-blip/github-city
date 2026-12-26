@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GitHub City</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0d1b33;color:#f2f5ff;font-family:system-ui,sans-serif}
+  canvas{display:block;touch-action:none;cursor:grab}
+  form{position:fixed;top:16px;left:16px;right:16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  h1{font:700 1.5rem Georgia,serif;margin:0 8px 0 0}
+  input,button{font:inherit;padding:8px 12px;border:1px solid #6d83b5;border-radius:4px;background:#14264a;color:inherit}
+  #info{position:fixed;bottom:16px;left:16px;right:16px;margin:0;text-shadow:0 1px 3px #000}
+</style>
+</head>
+<body>
+<form id="form">
+  <h1>GitHub City</h1>
+  <input id="user" placeholder="GitHub username" aria-label="GitHub username" required>
+  <button>Build city</button>
+</form>
+<p id="info" role="status">Enter a username to build its city.</p>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const info = document.getElementById("info");
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d1b33);
+const camera = new THREE.PerspectiveCamera(50, 1, 1, 3000);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xbfd0ff, 0x202030, 0.9));
+const sun = new THREE.DirectionalLight(0xffd2a0, 0.6);
+sun.position.set(1, 2, 1);
+scene.add(sun);
+const city = new THREE.Group();
+scene.add(city);
+
+const colors = { JavaScript:"#d9c23f", TypeScript:"#3178c6", Python:"#3f8f6b", HTML:"#d95b36",
+  CSS:"#7a55b8", Java:"#a8702a", C:"#8892a6", "C++":"#d4588a", "Jupyter Notebook":"#e08a2e" };
+
+function windows(litShare, color, floors) {
+  const c = document.createElement("canvas");
+  c.width = 64; c.height = floors * 16;
+  const g = c.getContext("2d");
+  g.fillStyle = color; g.fillRect(0, 0, c.width, c.height);
+  for (let y = 4; y < c.height; y += 16)
+    for (let x = 6; x < 64; x += 15) {
+      g.fillStyle = Math.random() < litShare ? "#fff1a8" : "#1b2338";
+      g.fillRect(x, y, 8, 9);
+    }
+  return new THREE.CanvasTexture(c);
+}
+
+let radius = 250, angle = 0.8, tilt = 0.6, spin = true, buildings = [];
+
+function build(repos) {
+  buildings.forEach(b => { b.geometry.dispose(); b.material.forEach(m => { m.map?.dispose(); m.dispose(); }); });
+  city.clear();
+  const side = Math.ceil(Math.sqrt(repos.length)), gap = 26;
+  buildings = repos.map((r, i) => {
+    const h = 10 + Math.log2(r.size + 1) * 6;
+    const days = (Date.now() - new Date(r.pushed_at)) / 864e5;
+    const lit = days < 30 ? 0.85 : days < 180 ? 0.5 : days < 365 ? 0.25 : 0.06;
+    const color = colors[r.language] || "#56688f";
+    const tex = windows(lit, color, Math.round(h / 6));
+    const wall = new THREE.MeshLambertMaterial({ map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.25 });
+    const roof = new THREE.MeshLambertMaterial({ color });
+    const b = new THREE.Mesh(new THREE.BoxGeometry(16, h, 16), [wall, wall, roof, roof, wall, wall]);
+    b.position.set((i % side - (side - 1) / 2) * gap, h / 2, (Math.floor(i / side) - (side - 1) / 2) * gap);
+    b.userData = r;
+    city.add(b);
+    return b;
+  });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(side * gap + 30, side * gap + 30),
+    new THREE.MeshLambertMaterial({ color: 0x1c2a44 }));
+  ground.rotation.x = -Math.PI / 2;
+  city.add(ground);
+  radius = Math.max(180, side * gap * 1.6);
+  spin = true;
+}
+
+document.getElementById("form").onsubmit = async (e) => {
+  e.preventDefault();
+  const name = document.getElementById("user").value.trim();
+  info.textContent = "Building…";
+  try {
+    const res = await fetch(`https://api.github.com/users/${encodeURIComponent(name)}/repos?per_page=100&sort=pushed`);
+    if (res.status === 404) throw new Error("No user with that name. Check the spelling.");
+    if (res.status === 403 || res.status === 429) throw new Error("GitHub's hourly limit is reached. Try again later.");
+    if (!res.ok) throw new Error("GitHub did not respond. Try again.");
+    const repos = await res.json();
+    if (!repos.length) throw new Error("This user has no public repositories.");
+    build(repos);
+    history.replaceState(null, "", "#" + name);
+    info.textContent = `${name}: ${repos.length} buildings. Drag to fly around, scroll or pinch to zoom, tap a building.`;
+  } catch (err) {
+    info.textContent = err.message;
+  }
+};
+
+const pointers = new Map(), ray = new THREE.Raycaster();
+let moved = 0, pinch = 0;
+const el = renderer.domElement;
+const zoom = f => radius = Math.min(1200, Math.max(60, radius * f));
+el.onpointerdown = e => { el.setPointerCapture(e.pointerId); pointers.set(e.pointerId, e); moved = 0; pinch = 0; spin = false; };
+el.onpointermove = e => {
+  const old = pointers.get(e.pointerId);
+  if (!old) return;
+  pointers.set(e.pointerId, e);
+  moved += Math.abs(e.clientX - old.clientX) + Math.abs(e.clientY - old.clientY);
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    if (pinch) zoom(pinch / d);
+    pinch = d;
+  } else {
+    angle += (e.clientX - old.clientX) * 0.005;
+    tilt = Math.min(1.5, Math.max(0.1, tilt + (e.clientY - old.clientY) * 0.005));
+  }
+};
+el.onpointercancel = e => pointers.delete(e.pointerId);
+el.onpointerup = e => {
+  pointers.delete(e.pointerId);
+  if (moved > 6) return;
+  ray.setFromCamera({ x: e.clientX / innerWidth * 2 - 1, y: -(e.clientY / innerHeight) * 2 + 1 }, camera);
+  const hit = ray.intersectObjects(buildings)[0];
+  if (hit) {
+    const r = hit.object.userData;
+    info.textContent = `${r.name} (${r.language || "no language"}), ${r.stargazers_count} stars, last push ${new Date(r.pushed_at).toLocaleDateString()}`;
+  }
+};
+el.addEventListener("wheel", e => { e.preventDefault(); zoom(e.deltaY > 0 ? 1.1 : 0.9); }, { passive: false });
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener("resize", resize);
+resize();
+
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+renderer.setAnimationLoop(() => {
+  if (spin && !calm) angle += 0.002;
+  camera.position.set(radius * Math.cos(tilt) * Math.sin(angle), radius * Math.sin(tilt), radius * Math.cos(tilt) * Math.cos(angle));
+  camera.lookAt(0, 20, 0);
+  renderer.render(scene, camera);
+});
+
+if (location.hash) {
+  document.getElementById("user").value = location.hash.slice(1);
+  document.getElementById("form").requestSubmit();
+}
+</script>
+</body>
+</html>
